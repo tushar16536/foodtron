@@ -14,6 +14,7 @@ import {
   ICONS,
 } from './utils.js';
 import { mountFoodtronMap } from './map.js';
+import { api } from './api.js';
 
 const state = {
   page: 'home', // 'home' | 'find' | 'serve' | 'verify'
@@ -138,7 +139,7 @@ function destroyMaps() {
 function logoHtml(showTagline = false) {
   return `
     <div class="brand-mark">
-      <img src="/images/foodtron-logo.jpg" alt="Foodtron logo" onerror="this.src='/foodtron-mark.svg'" />
+      <img src="./images/foodtron-logo.jpg" alt="Foodtron logo" onerror="this.src='./foodtron-mark.svg'" />
     </div>
     <div>
       <div class="brand-wordmark">Food<span>tron</span></div>
@@ -149,14 +150,11 @@ function logoHtml(showTagline = false) {
 async function fetchStatsAndVerified() {
   try {
     const [statsRes, listRes] = await Promise.all([
-      fetch('/api/stats', { headers: authHeaders() }),
-      fetch('/api/listings?status=verified'),
+      api.getStats(state.auth.accessToken),
+      api.listListings({ status: 'verified' }),
     ]);
-    if (statsRes.ok) state.stats = await statsRes.json();
-    if (listRes.ok) {
-      const data = await listRes.json();
-      state.verifiedAll = data.items || [];
-    }
+    if (statsRes.ok) state.stats = statsRes.data;
+    if (listRes.ok) state.verifiedAll = listRes.data.items || [];
   } catch {
     // ignore transient error
   }
@@ -166,17 +164,15 @@ async function fetchFindListings() {
   state.find.loading = true;
   render();
   try {
-    const params = new URLSearchParams({
+    const res = await api.listListings({
       status: 'verified',
-      lat: String(state.find.location.lat),
-      lng: String(state.find.location.lng),
-      radiusKm: String(state.find.radiusKm),
+      lat: state.find.location.lat,
+      lng: state.find.location.lng,
+      radiusKm: state.find.radiusKm,
+      foodType: state.find.foodFilter,
+      openNow: state.find.openNow,
     });
-    if (state.find.foodFilter !== 'All') params.set('foodType', state.find.foodFilter);
-    if (state.find.openNow) params.set('openNow', 'true');
-    const res = await fetch(`/api/listings?${params.toString()}`);
-    const data = await res.json();
-    state.find.listings = data.items || [];
+    state.find.listings = res.ok ? res.data.items || [] : [];
     if (!state.find.listings.some((i) => i.id === state.find.selectedId)) {
       state.find.selectedId = state.find.listings[0]?.id || null;
     }
@@ -198,22 +194,15 @@ async function fetchVerifyListings() {
   state.verify.loading = true;
   render();
   try {
-    const res = await fetch('/api/listings?status=all', { headers: authHeaders() });
+    const res = await api.listListings({ status: 'all', token: state.auth.accessToken });
     if (res.status === 401 || res.status === 403) {
-      // Try refreshing session once
       if (state.auth.refreshToken) {
-        const refRes = await fetch('/api/auth/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken: state.auth.refreshToken }),
-        });
+        const refRes = await api.refresh(state.auth.refreshToken);
         if (refRes.ok) {
-          const refData = await refRes.json();
-          saveAuthSession(refData);
-          const retry = await fetch('/api/listings?status=all', { headers: authHeaders() });
+          saveAuthSession(refRes.data);
+          const retry = await api.listListings({ status: 'all', token: state.auth.accessToken });
           if (retry.ok) {
-            const d = await retry.json();
-            state.verify.items = d.items || [];
+            state.verify.items = retry.data.items || [];
             return;
           }
         }
@@ -221,8 +210,7 @@ async function fetchVerifyListings() {
       clearAuthSession('Your verifier session expired. Please sign in again.');
       return;
     }
-    const data = await res.json();
-    state.verify.items = data.items || [];
+    state.verify.items = res.ok ? res.data.items || [] : [];
   } catch {
     state.verify.items = [];
   } finally {
@@ -310,11 +298,11 @@ function bindLocationSearch(prefix, onSelect) {
     searchBtn.disabled = true;
     searchBtn.textContent = '...';
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
+      const res = await api.geocode(q);
+      const data = res.data;
       if (!res.ok || !Array.isArray(data) || !data.length) {
         dropdown.style.display = 'none';
-        showErr(data.error || 'No matching location found. Try a nearby landmark or click the map.');
+        showErr(data?.error || 'No matching location found. Try a nearby landmark or click the map.');
       } else {
         dropdown.innerHTML = data
           .map(
@@ -376,11 +364,10 @@ function bindLocationSearch(prefix, onSelect) {
         let label = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
         let city = '';
         try {
-          const r = await fetch(`/api/reverse-geocode?lat=${lat}&lng=${lng}`);
+          const r = await api.reverseGeocode(lat, lng);
           if (r.ok) {
-            const d = await r.json();
-            if (d.displayName) label = d.displayName;
-            city = d.city || '';
+            if (r.data.displayName) label = r.data.displayName;
+            city = r.data.city || '';
           }
         } catch {
           // keep coordinates
@@ -430,15 +417,15 @@ async function openDetailModal(id) {
     state.verify.items.find((i) => i.id === id);
 
   try {
-    const res = await fetch(`/api/listings/${encodeURIComponent(id)}`);
-    if (res.ok) item = await res.json();
+    const res = await api.getListing(id, state.auth.accessToken);
+    if (res.ok) item = res.data;
   } catch {
     // use cached copy
   }
   if (!item) return;
 
   const modalRoot = document.getElementById('modal-root');
-  const photos = item.photos?.length ? item.photos : ['/images/meal-langar.jpg'];
+  const photos = item.photos?.length ? item.photos : ['./images/meal-langar.jpg'];
   let activePhotoIdx = 0;
 
   function renderModal() {
@@ -633,7 +620,7 @@ function renderHome() {
           </div>
 
           <div class="hero-photo-card">
-            <img src="/images/hero-community.jpg" alt="Volunteers serving free hot meals warmly" />
+            <img src="./images/hero-community.jpg" alt="Volunteers serving free hot meals warmly" />
             <div class="hero-photo-overlay">
               <div class="hero-photo-tag">${ICONS.shield} Dignified, free &amp; safe</div>
               <p class="hero-photo-caption">Every meal is checked with real photos before appearing on the map.</p>
@@ -712,7 +699,7 @@ function renderHome() {
 }
 
 function renderFoodCard(item) {
-  const photo = item.photos?.[0] || '/images/meal-langar.jpg';
+  const photo = item.photos?.[0] || './images/meal-langar.jpg';
   const sel = state.find.selectedId === item.id;
   return `
     <article class="food-card ${sel ? 'selected' : ''}" data-select-card="${escapeHtml(item.id)}">
@@ -1236,7 +1223,7 @@ function renderVerify() {
                 const checks = getVerifyChecks(item.id);
                 const allOk = Object.values(checks).every(Boolean);
                 const busy = v.busyId === item.id;
-                const photos = item.photos?.length ? item.photos : ['/images/meal-langar.jpg'];
+                const photos = item.photos?.length ? item.photos : ['./images/meal-langar.jpg'];
                 return `
                   <article class="verify-card">
                     <div class="verify-media">
@@ -1618,11 +1605,10 @@ function bindServeEvents(appEl) {
         return;
       }
       try {
-        const res = await fetch(`/api/reverse-geocode?lat=${loc.lat}&lng=${loc.lng}`);
+        const res = await api.reverseGeocode(loc.lat, loc.lng);
         if (res.ok) {
-          const data = await res.json();
-          s.address = data.displayName || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
-          s.city = data.city || '';
+          s.address = res.data.displayName || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
+          s.city = res.data.city || '';
           if (addrInput) addrInput.value = s.address;
         }
       } catch {
@@ -1808,40 +1794,40 @@ function bindServeEvents(appEl) {
       render();
 
       try {
-        const fd = new FormData();
-        fd.append('title', s.title.trim());
-        fd.append('foodTypes', JSON.stringify(s.foodTypes));
-        fd.append('foodDescription', s.foodDescription.trim());
-        fd.append('whyServing', s.whyServing.trim());
-        fd.append('scheduleType', s.scheduleType);
-        fd.append('serveDate', s.serveDate);
-        fd.append('startTime', s.startTime);
-        fd.append('endTime', s.endTime);
-        fd.append('approxMeals', s.approxMeals);
-        fd.append('servedBy', s.servedBy.trim());
-        fd.append('organizerType', s.organizerType);
-        fd.append('contactPhone', s.contactPhone.trim());
-        fd.append('address', s.address.trim());
-        fd.append('city', s.city.trim());
-        fd.append('lat', String(s.pickedLocation.lat));
-        fd.append('lng', String(s.pickedLocation.lng));
-        fd.append('safetyPledge', 'true');
-        s.photos.forEach((p) => fd.append('photos', p.file));
-
-        const res = await fetch('/api/listings', { method: 'POST', body: fd });
-        const data = await res.json();
+        const res = await api.submitListing(
+          {
+            title: s.title.trim(),
+            foodTypes: s.foodTypes,
+            foodDescription: s.foodDescription.trim(),
+            whyServing: s.whyServing.trim(),
+            scheduleType: s.scheduleType,
+            serveDate: s.serveDate,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            approxMeals: s.approxMeals,
+            servedBy: s.servedBy.trim(),
+            organizerType: s.organizerType,
+            contactPhone: s.contactPhone.trim(),
+            address: s.address.trim(),
+            city: s.city.trim(),
+            lat: s.pickedLocation.lat,
+            lng: s.pickedLocation.lng,
+            safetyPledge: 'true',
+          },
+          s.photos.map((p) => p.file)
+        );
         if (!res.ok) {
-          s.error = data.error || 'Submission failed. Please check all fields.';
+          s.error = res.data?.error || 'Submission failed. Please check all fields.';
           s.submitting = false;
           render();
           return;
         }
-        s.submitted = data;
+        s.submitted = res.data;
         s.submitting = false;
         await fetchStatsAndVerified();
         render();
       } catch {
-        s.error = 'Could not reach server. Make sure Foodtron server is running.';
+        s.error = 'Could not save your food drive. Please check your internet connection and try again.';
         s.submitting = false;
         render();
       }
@@ -1863,28 +1849,20 @@ function bindVerifyEvents(appEl) {
       state.auth.loginError = '';
       render();
       try {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: state.auth.loginEmail.trim(),
-            password: state.auth.loginPassword,
-          }),
-        });
-        const data = await res.json();
+        const res = await api.login(state.auth.loginEmail.trim(), state.auth.loginPassword);
         if (!res.ok) {
-          state.auth.loginError = data.error || 'Could not sign in.';
+          state.auth.loginError = res.data?.error || 'Could not sign in.';
           state.auth.loggingIn = false;
           render();
           return;
         }
-        saveAuthSession(data);
+        saveAuthSession(res.data);
         state.auth.loginPassword = '';
         state.auth.loggingIn = false;
-        state.verify.verifierName = data.user.email.split('@')[0];
+        state.verify.verifierName = res.data.user.email.split('@')[0];
         await Promise.all([fetchStatsAndVerified(), fetchVerifyListings()]);
       } catch {
-        state.auth.loginError = 'Could not reach server. Please try again.';
+        state.auth.loginError = 'Could not reach Supabase Auth. Please try again.';
         state.auth.loggingIn = false;
         render();
       }
@@ -1896,7 +1874,7 @@ function bindVerifyEvents(appEl) {
 
   document.getElementById('verifier-logout-btn')?.addEventListener('click', async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
+      await api.logout(state.auth.accessToken);
     } catch {
       // ignore
     }
@@ -1951,16 +1929,16 @@ function bindVerifyEvents(appEl) {
       const item = v.items.find((i) => i.id === id);
       v.busyId = id;
       try {
-        const res = await fetch(`/api/listings/${encodeURIComponent(id)}/verify`, {
-          method: 'PATCH',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
+        const res = await api.verifyListing(
+          id,
+          {
             action,
             verifiedBy: v.verifierName || 'Foodtron Verifier',
             note: v.notes[id] || '',
             checks: getVerifyChecks(id),
-          }),
-        });
+          },
+          state.auth.accessToken
+        );
         if (res.status === 401 || res.status === 403) {
           clearAuthSession('Your session expired. Please sign in again.');
           render();
@@ -1989,10 +1967,7 @@ function bindVerifyEvents(appEl) {
       if (!window.confirm(`Delete "${item?.title}" permanently from Supabase?`)) return;
       v.busyId = id;
       try {
-        const res = await fetch(`/api/listings/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: authHeaders(),
-        });
+        const res = await api.deleteListing(id, state.auth.accessToken);
         if (res.status === 401 || res.status === 403) {
           clearAuthSession('Your session expired. Please sign in again.');
           render();

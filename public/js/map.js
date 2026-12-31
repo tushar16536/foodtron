@@ -230,7 +230,7 @@ export function mountFoodtronMap(container, opts = {}) {
       zIndexOffset: isSel ? 400 : 100,
     });
 
-    const photo = item.photos?.[0] || '/images/meal-langar.jpg';
+    const photo = item.photos?.[0] || './images/meal-langar.jpg';
     const statusBadge =
       item.status === 'verified'
         ? `<span style="background:#DCFCE7;color:#166534;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;">✓ Verified</span>`
