@@ -1,0 +1,10 @@
+{
+  "name": "foodtron",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Foodtron — Verified free community food map connecting people who serve food with people in need (zero external npm dependencies).",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
